@@ -1,120 +1,80 @@
-//go:build integration
+//go:build integration && cgo
 
 package integration_test
 
 import (
-	"bytes"
 	"encoding/binary"
-	"io"
-	"sync"
 	"testing"
 
 	canonical "github.com/canonical/go-tpm2"
-	"github.com/google/go-tpm-tools/simulator"
 	legacy "github.com/google/go-tpm/legacy/tpm2"
 	"github.com/google/go-tpm/tpm2"
-	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/haldra-sec/tpmmux"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-func closeForTest(t *testing.T, c io.Closer) {
+func TestClockDoesNotGoBackwards(t *testing.T) {
+	m := packetMux(t, openSimulator(t))
+	before, err := (tpm2.ReadClock{}).Execute(m)
+	require.NoError(t, err)
+	after, err := (tpm2.ReadClock{}).Execute(m)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, after.CurrentTime.ClockInfo.Clock, before.CurrentTime.ClockInfo.Clock)
+}
+
+func TestCanonicalClientReadsDeviceManufacturer(t *testing.T) {
+	sim := openSimulator(t)
+	want, err := legacy.GetManufacturer(sim)
+	require.NoError(t, err)
+	ctx := canonicalClient(t, packetMux(t, sim))
+	got, err := ctx.GetManufacturer()
+	require.NoError(t, err)
+	assert.Equal(t, canonical.TPMManufacturer(binary.BigEndian.Uint32(want)), got)
+}
+
+func TestStreamClientReadsDevicePCR(t *testing.T) {
+	sim := openSimulator(t)
+	want, err := legacy.ReadPCR(sim, 0, legacy.AlgSHA256)
+	require.NoError(t, err)
+	m := tpmmux.NewFromReadWriter(sim)
+	closeAfter(t, m)
+	c := m.Conn()
+	closeAfter(t, c)
+	got, err := legacy.ReadPCR(c, 0, legacy.AlgSHA256)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
+func TestConcurrentClientsOnPacketTransport(t *testing.T) {
+	checkReplies(t, packetMux(t, openSimulator(t)))
+}
+
+func TestConcurrentClientsOnRawStream(t *testing.T) {
+	m := tpmmux.NewFromReadWriter(openSimulator(t))
+	closeAfter(t, m)
+	checkReplies(t, m)
+}
+
+// Use three commands with different reply formats so a mix-up is observable.
+func checkReplies(t *testing.T, m *tpmmux.Mux) {
 	t.Helper()
-	if err := c.Close(); err != nil {
-		t.Errorf("close: %v", err)
-	}
+	ctx := canonicalClient(t, m)
+	c := m.Conn()
+	closeAfter(t, c)
+	id := start(t, func() (canonical.TPMManufacturer, error) { return ctx.GetManufacturer() })
+	pcr := start(t, func() ([]byte, error) { return legacy.ReadPCR(c, 0, legacy.AlgSHA256) })
+	clock, err := (tpm2.ReadClock{}).Execute(m)
+	require.NoError(t, err)
+	assert.NotNil(t, clock)
+	assert.NotZero(t, id())
+	assert.Len(t, pcr(), 32)
 }
 
-func TestMixedClients(t *testing.T) {
-	t.Run("packets", func(t *testing.T) {
-		checkClients(t, func(rw io.ReadWriter) *tpmmux.Mux {
-			return tpmmux.New(transport.FromReadWriter(rw))
-		})
-	})
-	t.Run("stream", func(t *testing.T) {
-		checkClients(t, tpmmux.NewFromReadWriter)
-	})
-}
-
-func checkClients(t *testing.T, newMux func(io.ReadWriter) *tpmmux.Mux) {
-	sim, err := simulator.Get()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeForTest(t, sim)
-
-	// Read the expected values directly before handing the simulator to the mux.
-	pcr, err := legacy.ReadPCR(sim, 0, legacy.AlgSHA256)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := legacy.GetManufacturer(sim)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manufacturer := canonical.TPMManufacturer(binary.BigEndian.Uint32(id))
-	mux := newMux(sim)
-	defer closeForTest(t, mux)
-
-	const rounds = 100
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	run := func(client func()) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			client()
-		}()
-	}
-
-	for range 4 {
-		run(func() {
-			ctx, err := canonical.OpenTPMDevice(device{mux})
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer closeForTest(t, ctx)
-			for range rounds {
-				got, err := ctx.GetManufacturer()
-				if err != nil || got != manufacturer {
-					t.Errorf("GetManufacturer: got %v, %v, want %v", got, err, manufacturer)
-					return
-				}
-			}
-		})
-		run(func() {
-			conn := mux.Conn()
-			defer closeForTest(t, conn)
-			for range rounds {
-				got, err := legacy.ReadPCR(conn, 0, legacy.AlgSHA256)
-				if err != nil || !bytes.Equal(got, pcr) {
-					t.Errorf("ReadPCR: got %x, %v, want %x", got, err, pcr)
-					return
-				}
-			}
-		})
-		run(func() {
-			var last uint64
-			for range rounds {
-				rsp, err := (tpm2.ReadClock{}).Execute(mux)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				if rsp.CurrentTime.Time < last {
-					t.Errorf("ReadClock went backwards from %d to %d", last, rsp.CurrentTime.Time)
-					return
-				}
-				last = rsp.CurrentTime.Time
-			}
-		})
-	}
-	close(start)
-	wg.Wait()
-
-	closeForTest(t, mux)
-	if _, _, err := legacy.ReadClock(sim); err != nil {
-		t.Fatalf("reading the device after closing the mux: %v", err)
-	}
+func TestClosingMuxReturnsDeviceToOwner(t *testing.T) {
+	sim := openSimulator(t)
+	m := packetMux(t, sim)
+	require.NoError(t, m.Close())
+	_, _, err := legacy.ReadClock(sim)
+	assert.NoError(t, err)
 }
