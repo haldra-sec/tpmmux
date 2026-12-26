@@ -30,7 +30,7 @@ jobs:
         run: |
           copywrite license --plan
           copywrite headers --plan
-          copywrite headers --dirPath .github/workflows --plan
+          copywrite headers --dirPath .github --plan
 
   check:
     runs-on: ubuntu-latest
