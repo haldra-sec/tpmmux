@@ -42,6 +42,13 @@ Go downloads the modules listed in each `go.mod` and checks them against
 `go.sum`. Commit both files when you change a dependency. [Dependabot]
 checks both modules, the GitHub Actions and the Docker base image weekly.
 
+## Releases
+
+Once the checks on `main` pass, tag that commit as `vMAJOR.MINOR.PATCH`.
+Pushing the tag starts the [release workflow]. GoReleaser builds a source
+archive, signs the checksums with Cosign and opens a draft on GitHub.
+Verify the draft assets and add the release notes before publishing.
+
 [issues]: https://github.com/haldra-sec/tpmmux/issues
 [security issues]: SECURITY.md
 [go.mod]: go.mod
@@ -50,3 +57,4 @@ checks both modules, the GitHub Actions and the Docker base image weekly.
 [CI]: .github/workflows
 [separate module]: integration/go.mod
 [Dependabot]: .github/dependabot.yml
+[release workflow]: .github/workflows/release.yaml
