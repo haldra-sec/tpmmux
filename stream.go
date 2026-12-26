@@ -17,6 +17,9 @@ type stream struct {
 	buf []byte
 }
 
+// Match bufio's limit for a reader that repeatedly returns (0, nil).
+const maxEmptyReads = 100
+
 func (s *stream) Send(cmd []byte) ([]byte, error) {
 	n, err := s.rw.Write(cmd)
 	if err != nil {
@@ -33,9 +36,18 @@ func (s *stream) Send(cmd []byte) ([]byte, error) {
 	}
 	end := len(s.buf)
 	pos := 0
+	empty := 0
 	for {
 		readingHeader := pos < headerSize
 		n, err = s.rw.Read(s.buf[pos:end])
+		if n == 0 && err == nil {
+			empty++
+			if empty >= maxEmptyReads {
+				return nil, io.ErrNoProgress
+			}
+			continue
+		}
+		empty = 0
 		pos += n
 		if readingHeader && pos >= headerSize {
 			size, sizeErr := packetSize(s.buf[:pos])
@@ -52,9 +64,6 @@ func (s *stream) Send(cmd []byte) ([]byte, error) {
 		}
 		if err != nil {
 			return nil, err
-		}
-		if n == 0 {
-			return nil, io.ErrNoProgress
 		}
 	}
 }

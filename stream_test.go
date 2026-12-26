@@ -90,9 +90,17 @@ func TestStreamStopsOnErrorAfterFullWrite(t *testing.T) {
 }
 
 func TestStreamStopsWhenReaderMakesNoProgress(t *testing.T) {
-	r := readFunc(func([]byte) (int, error) { return 0, nil })
-	_, err := newStream(t, r, io.Discard).Send(packet(1))
-	assert.ErrorIs(t, err, io.ErrNoProgress)
+	var reads int
+	r := readFunc(func([]byte) (int, error) {
+		reads++
+		return 0, nil
+	})
+	m := newStream(t, r, io.Discard)
+	_, err := m.Send(packet(1))
+	require.ErrorIs(t, err, io.ErrNoProgress)
+	assert.Equal(t, maxEmptyReads, reads)
+	_, err = m.Send(packet(2))
+	assert.ErrorIs(t, err, ErrClosed)
 }
 
 func TestStreamRejectsEOFInsideHeader(t *testing.T) {
@@ -164,4 +172,40 @@ func TestStreamAcceptsMaximumReply(t *testing.T) {
 	got, err := m.Send(packet(1))
 	require.NoError(t, err)
 	assert.Equal(t, reply, got)
+}
+
+func TestStreamKeepsPartialReplyAcrossEmptyRead(t *testing.T) {
+	reply := packet(2)
+	reads := 0
+	r := readFunc(func(p []byte) (int, error) {
+		reads++
+		switch reads {
+		case 1:
+			return copy(p, reply[:10]), nil
+		case 2:
+			return 0, nil
+		default:
+			return copy(p, reply[10:]), nil
+		}
+	})
+	var sent bytes.Buffer
+	got, err := newStream(t, r, &sent).Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, reply, got)
+	assert.Equal(t, packet(1), sent.Bytes())
+}
+
+func TestStreamProgressResetsEmptyReadCount(t *testing.T) {
+	body := iotest.OneByteReader(bytes.NewReader(packet(2)))
+	reads := 0
+	r := readFunc(func(p []byte) (int, error) {
+		reads++
+		if reads%maxEmptyReads != 0 {
+			return 0, nil
+		}
+		return body.Read(p)
+	})
+	got, err := newStream(t, r, io.Discard).Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, packet(2), got)
 }
