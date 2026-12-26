@@ -1,0 +1,41 @@
+# Copyright Haldra 2026
+# SPDX-License-Identifier: Apache-2.0
+
+name: Benchmark
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            integration/go.sum
+
+      - name: Measure transport and simulator round trips
+        shell: bash
+        run: |
+          flags=(-run='^$' -bench=. -benchmem -count=10 -cpu='1,4')
+          go test "${flags[@]}" . | tee "$RUNNER_TEMP/bench.txt"
+          go test -C integration -tags=integration "${flags[@]}" . | tee -a "$RUNNER_TEMP/bench.txt"
+
+      - name: Summarise timings and allocations
+        working-directory: ${{ runner.temp }}
+        run: |
+          {
+            echo '```'
+            go version
+            go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
