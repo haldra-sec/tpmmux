@@ -47,6 +47,30 @@ func TestConnAssemblesSplitHeader(t *testing.T) {
 	assert.Equal(t, cmd, readPart(t, c, len(cmd)))
 }
 
+// Splitting a complete packet at different offsets on write and read
+// must leave every byte intact.
+func FuzzConnRoundTrip(f *testing.F) {
+	f.Add([]byte{}, uint16(0), uint16(8))
+	f.Add([]byte("tpmmux"), uint16(9), uint16(2))
+	f.Fuzz(func(t *testing.T, body []byte, writeAt, readAt uint16) {
+		if len(body) > 4096 {
+			t.Skip()
+		}
+		cmd := append(packet(0)[:headerSize], body...)
+		withSize(cmd, uint32(len(cmd)))
+		c := newConn(t, newMux(t, echo))
+
+		w := 1 + int(writeAt)%(len(cmd)-1)
+		writePart(t, c, cmd[:w])
+		writePart(t, c, cmd[w:])
+
+		r := 1 + int(readAt)%(len(cmd)-1)
+		first := readPart(t, c, r)
+		last := readPart(t, c, len(cmd)-r)
+		assert.Equal(t, cmd, append(first, last...))
+	})
+}
+
 func TestConnCopiesEachFragment(t *testing.T) {
 	c := newConn(t, newMux(t, echo))
 	cmd := packet(1)
