@@ -1,12 +1,12 @@
 // Package tpmmux lets Go clients share an open TPM 2.0 connection.
 //
 // A [Mux] sends one command at a time and reads the whole reply before
-// sending the next command. A sequence of commands can still interleave
-// with commands from other clients.
+// sending the next command. Clients that work with packets can call
+// [Mux.Send] directly. Give each stream client its own [Mux.Conn].
 //
 // Clients share the same TPM state and privileges. They must agree on who
-// owns each handle and session. Use separate resource manager connections
-// when clients need independent resource spaces.
+// owns each handle and session, and coordinate any sequence of commands
+// that must run together.
 package tpmmux
 
 import (
