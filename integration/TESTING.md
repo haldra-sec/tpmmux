@@ -30,6 +30,20 @@ cd integration
 go test -race -shuffle=on -tags=integration ./...
 ```
 
+## With a Linux TPM
+
+On a Linux machine where you can open `/dev/tpmrm0`, run this from
+the root of the repo.
+
+```sh
+CGO_ENABLED=0 go test -C integration -tags=tpmdevice -count=1 -timeout=30s -v .
+```
+
+The two tests read the clock, manufacturer and SHA-256 PCR 0 through
+the packet and stream transports. They leave the TPM state alone.
+CI runs the same tests under QEMU with a fresh virtual TPM and the
+Linux resource manager.
+
 ## Benchmarks
 
 The root benchmarks use an in-memory echo to measure the cost of the
