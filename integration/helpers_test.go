@@ -10,7 +10,7 @@ import (
 	canonical "github.com/canonical/go-tpm2"
 	legacy "github.com/google/go-tpm/legacy/tpm2"
 	"github.com/google/go-tpm/tpm2"
-	"github.com/haldra-sec/tpmmux"
+	"github.com/haldras/tpmmux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

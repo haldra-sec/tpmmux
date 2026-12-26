@@ -9,5 +9,5 @@ Tell us which commit you used, how to reproduce the problem and what
 you expected to happen. A small Go program using a fake transport is
 usually enough. Leave out keys, authorization values and raw TPM traffic.
 
-[report]: https://github.com/haldra-sec/tpmmux/security/advisories/new
+[report]: https://github.com/haldras/tpmmux/security/advisories/new
 [email]: mailto:security@haldra.nl

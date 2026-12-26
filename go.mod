@@ -1,4 +1,4 @@
-module github.com/haldra-sec/tpmmux
+module github.com/haldras/tpmmux
 
 go 1.27.5
 

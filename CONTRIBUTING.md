@@ -56,15 +56,15 @@ the release workflow built the archive from that commit.
 tag=$(git describe --tags --exact-match)
 dir=$(mktemp -d)
 gh release download "$tag" --dir "$dir"
-gh attestation verify "$dir/tpmmux-${tag#v}.tar.gz" --repo haldra-sec/tpmmux \
+gh attestation verify "$dir/tpmmux-${tag#v}.tar.gz" --repo haldras/tpmmux \
   --bundle "$dir/provenance.intoto.jsonl" --source-ref "refs/tags/$tag" \
   --source-digest "$(git rev-parse HEAD)" \
-  --signer-workflow haldra-sec/tpmmux/.github/workflows/release.yaml
+  --signer-workflow haldras/tpmmux/.github/workflows/release.yaml
 ```
 
 Add release notes before publishing.
 
-[issues]: https://github.com/haldra-sec/tpmmux/issues
+[issues]: https://github.com/haldras/tpmmux/issues
 [security issues]: SECURITY.md
 [go.mod]: go.mod
 [integration tests]: integration/TESTING.md
