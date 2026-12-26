@@ -17,12 +17,6 @@ import (
 	"github.com/haldra-sec/tpmmux"
 )
 
-// Canonical opens a transport for each TPM context.
-type device struct{ mux *tpmmux.Mux }
-
-func (d device) Open() (canonical.Transport, error) { return d.mux.Conn(), nil }
-func (d device) String() string                     { return "tpmmux" }
-
 func closeForTest(t *testing.T, c io.Closer) {
 	t.Helper()
 	if err := c.Close(); err != nil {
