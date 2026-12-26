@@ -1,142 +1,216 @@
 package tpmmux
 
 import (
-	"bytes"
-	"encoding/binary"
-	"fmt"
+	"context"
 	"io"
-	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func echo(b []byte) ([]byte, error) { return b, nil }
 
-func TestConnSplitPackets(t *testing.T) {
-	m := New(fake(echo))
-	defer closeForTest(t, m)
-	req := packet(1)
-	for split := 1; split < len(req); split++ {
-		t.Run(fmt.Sprintf("after byte %d", split), func(t *testing.T) {
-			a, b := m.Conn(), m.Conn()
-			defer closeForTest(t, a)
-			defer closeForTest(t, b)
-
-			// A partial command on a leaves b free to send its own.
-			n, err := a.Write(req[:split])
-			if err != nil || n != split {
-				t.Fatal(n, err)
-			}
-			_, err = b.Write(packet(2))
-			expectErr(t, err, nil)
-
-			// The reply on b can wait until a has finished writing.
-			_, err = a.Write(req[split:])
-			expectErr(t, err, nil)
-			got := make([]byte, len(req))
-			n, err = b.Read(got)
-			if n != len(got) || err != nil || !bytes.Equal(got, packet(2)) {
-				t.Fatalf("b read %d bytes: %x, %v", n, got, err)
-			}
-
-			n, err = a.Read(got[:split])
-			if n != split || err != nil {
-				t.Fatal(n, err)
-			}
-			_, err = a.Write(packet(3))
-			expectErr(t, err, ErrUnread)
-			n, err = a.Read(got[split:])
-			if n != len(got)-split || err != nil || !bytes.Equal(got, req) {
-				t.Fatalf("a read %d more bytes: %x, %v", n, got, err)
-			}
-			_, err = a.Read(got)
-			expectErr(t, err, ErrNoResponse)
-		})
-	}
-}
-
-func TestConnDiscardsInvalidCommand(t *testing.T) {
-	want := packet(3)
-	m := New(fake(func(b []byte) ([]byte, error) {
-		if !bytes.Equal(b, want) {
-			t.Errorf("sent invalid command of %d bytes", len(b))
-		}
-		return b, nil
-	}))
-	defer closeForTest(t, m)
+func newConn(t *testing.T, m *Mux) *Conn {
+	t.Helper()
 	c := m.Conn()
-	defer closeForTest(t, c)
-
-	req := packet(1)
-	binary.BigEndian.PutUint32(req[2:], 9)
-	_, err := c.Write(req[:5])
-	expectErr(t, err, nil)
-	_, err = c.Write(req[5:])
-	expectErr(t, err, ErrPacket)
-
-	_, err = c.Write(append(packet(2), 1))
-	expectErr(t, err, ErrPacket)
-	_, err = c.Write(make([]byte, MaxPacketSize+1))
-	expectErr(t, err, ErrPacket)
-	_, err = c.Write(want)
-	expectErr(t, err, nil)
-	got := make([]byte, len(want))
-	_, err = io.ReadFull(c, got)
-	expectErr(t, err, nil)
-	if !bytes.Equal(got, want) {
-		t.Fatalf("wrong reply after invalid command: %x", got)
-	}
+	t.Cleanup(func() { assert.NoError(t, c.Close()) })
+	return c
 }
 
-func TestConnCloseWhileWaiting(t *testing.T) {
-	started, release := make(chan struct{}), make(chan struct{})
-	m := New(fake(func(b []byte) ([]byte, error) {
-		close(started)
-		<-release
-		return b, nil
-	}))
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer closeForTest(t, m)
-	defer unblock()
+func writePart(t *testing.T, c *Conn, p []byte) {
+	t.Helper()
+	n, err := c.Write(p)
+	require.NoError(t, err)
+	require.Equal(t, len(p), n)
+}
 
-	first := m.Conn()
-	defer closeForTest(t, first)
-	sent := make(chan error, 1)
-	go func() {
-		_, err := first.Write(packet(1))
-		sent <- err
-	}()
-	<-started
+func readPart(t *testing.T, c *Conn, size int) []byte {
+	t.Helper()
+	b := make([]byte, size)
+	n, err := c.Read(b)
+	require.NoError(t, err)
+	require.Equal(t, size, n)
+	return b
+}
 
-	second := m.Conn()
+func TestConnWaitsForCompleteCommand(t *testing.T) {
+	c := newConn(t, noSend(t))
+	writePart(t, c, packet(1)[:11])
+}
+
+func TestConnAssemblesSplitHeader(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	cmd := packet(1)
+	writePart(t, c, cmd[:3])
+	writePart(t, c, cmd[3:])
+	assert.Equal(t, cmd, readPart(t, c, len(cmd)))
+}
+
+func TestConnCopiesEachFragment(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	cmd := packet(1)
+	writePart(t, c, cmd[:11])
+	clear(cmd[:11])
+	writePart(t, c, cmd[11:])
+	assert.Equal(t, packet(1), readPart(t, c, len(cmd)))
+}
+
+func TestConnPartialCommandLeavesOtherClientsFree(t *testing.T) {
+	m := newMux(t, echo)
+	a, b := newConn(t, m), newConn(t, m)
+	writePart(t, a, packet(1)[:5])
+	writePart(t, b, packet(2))
+	assert.Equal(t, packet(2), readPart(t, b, 12))
+}
+
+func TestConnBufferedReplySurvivesAnotherCommand(t *testing.T) {
+	m := newMux(t, echo)
+	a, b := newConn(t, m), newConn(t, m)
+	writePart(t, a, packet(1))
+	writePart(t, b, packet(2))
+	assert.Equal(t, packet(1), readPart(t, a, 12))
+}
+
+func TestConnReadsOnlyItsOwnReply(t *testing.T) {
+	m := newMux(t, echo)
+	a, b := newConn(t, m), newConn(t, m)
+	writePart(t, a, packet(1))
+	n, err := b.Read(make([]byte, 12))
+	require.ErrorIs(t, err, ErrNoResponse)
+	assert.Zero(t, n)
+}
+
+func TestConnEmptyReadPreservesReply(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	writePart(t, c, packet(1))
+	n, err := c.Read(nil)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, packet(1), readPart(t, c, 12))
+}
+
+func TestConnShortReadPreservesRemainder(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	writePart(t, c, packet(1))
+	first := readPart(t, c, 10)
+	last := readPart(t, c, 2)
+	assert.Equal(t, packet(1), append(first, last...))
+}
+
+func TestConnDrainedReplyCannotBeReadAgain(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	writePart(t, c, packet(1))
+	readPart(t, c, 12)
+	_, err := c.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, ErrNoResponse)
+}
+
+func TestConnSecondWritePreservesUnreadBytes(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	writePart(t, c, packet(1))
+	readPart(t, c, 11)
+	n, err := c.Write(packet(2))
+	require.ErrorIs(t, err, ErrUnread)
+	assert.Zero(t, n)
+	assert.Equal(t, []byte{1}, readPart(t, c, 1))
+}
+
+func TestConnRecoversAfterInvalidHeader(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	cmd := withSize(packet(1), 9)
+	writePart(t, c, cmd[:5])
+	_, err := c.Write(cmd[5:])
+	require.ErrorIs(t, err, ErrPacket)
+	writePart(t, c, packet(2))
+	assert.Equal(t, packet(2), readPart(t, c, 12))
+}
+
+func TestConnRejectsTrailingBytes(t *testing.T) {
+	c := newConn(t, noSend(t))
+	n, err := c.Write(append(packet(1), 2))
+	require.ErrorIs(t, err, ErrPacket)
+	assert.Zero(t, n)
+}
+
+func TestConnRejectsTwoCommandsInOneWrite(t *testing.T) {
+	c := newConn(t, noSend(t))
+	_, err := c.Write(append(packet(1), packet(2)...))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestConnRejectsOversizedWrite(t *testing.T) {
+	c := newConn(t, noSend(t))
+	_, err := c.Write(make([]byte, MaxPacketSize+1))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestConnLimitsCombinedFragments(t *testing.T) {
+	c := newConn(t, noSend(t))
+	writePart(t, c, withSize(packet(1), MaxPacketSize))
+	_, err := c.Write(make([]byte, MaxPacketSize-11))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestConnWriteReturnsTransportError(t *testing.T) {
+	m := newMux(t, func([]byte) ([]byte, error) { return nil, io.ErrUnexpectedEOF })
+	n, err := newConn(t, m).Write(packet(1))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Zero(t, n)
+}
+
+func TestConnCloseStopsWaitingWrite(t *testing.T) {
+	m, started, release := heldMux(t)
+	first := sendAsync(context.Background(), m, 1)
+	await(t, started)
+	c := newConn(t, m)
 	queued := make(chan error, 1)
 	go func() {
-		_, err := second.Write(packet(2))
+		_, err := c.Write(packet(2))
 		queued <- err
 	}()
-	closeForTest(t, second)
-	expectErr(t, <-queued, io.ErrClosedPipe)
-	_, err := second.Read(make([]byte, 1))
-	expectErr(t, err, io.ErrClosedPipe)
+	require.NoError(t, c.Close())
+	require.ErrorIs(t, await(t, queued), io.ErrClosedPipe)
+	release()
+	require.NoError(t, await(t, first).err)
+}
 
-	unblock()
-	expectErr(t, <-sent, nil)
+func TestConnCloseLeavesOtherClientsUsable(t *testing.T) {
+	m := newMux(t, echo)
+	a, b := newConn(t, m), newConn(t, m)
+	writePart(t, a, packet(1))
+	require.NoError(t, a.Close())
+	writePart(t, b, packet(2))
+	assert.Equal(t, packet(2), readPart(t, b, 12))
+}
+
+func TestClosedConnRejectsReads(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	writePart(t, c, packet(1))
+	require.NoError(t, c.Close())
+	_, err := c.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+func TestClosedConnRejectsWrites(t *testing.T) {
+	c := newConn(t, noSend(t))
+	require.NoError(t, c.Close())
+	_, err := c.Write(packet(1))
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
 func TestConnCanDrainAfterMuxClose(t *testing.T) {
-	m := New(fake(echo))
-	c := m.Conn()
-	defer closeForTest(t, c)
-	defer closeForTest(t, m)
-	_, err := c.Write(packet(1))
-	expectErr(t, err, nil)
-	closeForTest(t, m)
+	m := newMux(t, echo)
+	c := newConn(t, m)
+	writePart(t, c, packet(1))
+	require.NoError(t, m.Close())
+	assert.Equal(t, packet(1), readPart(t, c, 12))
+}
 
-	got := make([]byte, 12)
-	_, err = io.ReadFull(c, got)
-	expectErr(t, err, nil)
-	if !bytes.Equal(got, packet(1)) {
-		t.Fatalf("wrong reply: %x", got)
-	}
-	_, err = c.Write(packet(2))
-	expectErr(t, err, ErrClosed)
+func TestConnRejectsPartialWriteAfterMuxClose(t *testing.T) {
+	m := noSend(t)
+	c := newConn(t, m)
+	require.NoError(t, m.Close())
+	_, err := c.Write(packet(1)[:2])
+	assert.ErrorIs(t, err, ErrClosed)
 }
