@@ -1,3 +1,6 @@
+// Copyright Haldra B.V. 2026
+// SPDX-License-Identifier: Apache-2.0
+
 // Package tpmmux lets Go clients share an open TPM 2.0 connection.
 //
 // A [Mux] sends one command at a time and reads the whole reply before

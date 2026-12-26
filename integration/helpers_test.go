@@ -1,3 +1,6 @@
+// Copyright Haldra B.V. 2026
+// SPDX-License-Identifier: Apache-2.0
+
 //go:build cgo
 
 package integration_test

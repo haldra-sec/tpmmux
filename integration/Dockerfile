@@ -1,3 +1,6 @@
+# Copyright Haldra B.V. 2026
+# SPDX-License-Identifier: Apache-2.0
+
 FROM golang:1.27-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
 
 RUN apt-get update \
