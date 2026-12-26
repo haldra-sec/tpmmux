@@ -30,4 +30,18 @@ cd integration
 go test -race -shuffle=on -tags=integration ./...
 ```
 
+## Benchmarks
+
+The root benchmarks use an in-memory echo to measure the cost of the
+mux. The integration benchmarks send the same `ReadClock` command to
+the simulator directly and through the mux. Run both from the repo root.
+
+```sh
+go test -run='^$' -bench=. -benchmem -count=10 -cpu=1,4 .
+go test -C integration -tags=integration -run='^$' -bench=. -benchmem -count=10 .
+```
+
+Use the same machine and Go version for both sides of a comparison.
+Leave off `-race` when measuring time and allocations.
+
 [simulator]: https://pkg.go.dev/github.com/google/go-tpm-tools/simulator

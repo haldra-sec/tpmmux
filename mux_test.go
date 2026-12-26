@@ -17,7 +17,7 @@ type fake func([]byte) ([]byte, error)
 
 func (f fake) Send(b []byte) ([]byte, error) { return f(b) }
 
-func newMux(t *testing.T, send fake) *Mux {
+func newMux(t testing.TB, send fake) *Mux {
 	t.Helper()
 	m := New(send)
 	t.Cleanup(func() { assert.NoError(t, m.Close()) })
