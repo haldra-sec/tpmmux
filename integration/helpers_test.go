@@ -1,8 +1,6 @@
 // Copyright Haldra 2026
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build cgo
-
 package integration_test
 
 import (
@@ -10,8 +8,8 @@ import (
 	"testing"
 
 	canonical "github.com/canonical/go-tpm2"
-	"github.com/google/go-tpm-tools/simulator"
-	"github.com/google/go-tpm/tpm2/transport"
+	legacy "github.com/google/go-tpm/legacy/tpm2"
+	"github.com/google/go-tpm/tpm2"
 	"github.com/haldra-sec/tpmmux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,27 +26,27 @@ func closeAfter(t testing.TB, c io.Closer) {
 	t.Cleanup(func() { assert.NoError(t, c.Close()) })
 }
 
-func openSimulator(t testing.TB) *simulator.Simulator {
-	t.Helper()
-	sim, err := simulator.Get()
-	require.NoError(t, err)
-	closeAfter(t, sim)
-	return sim
-}
-
-func packetMux(t testing.TB, sim io.ReadWriter) *tpmmux.Mux {
-	t.Helper()
-	m := tpmmux.New(transport.FromReadWriter(sim))
-	closeAfter(t, m)
-	return m
-}
-
 func canonicalClient(t *testing.T, m *tpmmux.Mux) *canonical.TPMContext {
 	t.Helper()
 	ctx, err := canonical.OpenTPMDevice(device{m})
 	require.NoError(t, err)
 	closeAfter(t, ctx)
 	return ctx
+}
+
+// Use three commands with different reply formats so a mix-up is observable.
+func checkReplies(t *testing.T, m *tpmmux.Mux) {
+	t.Helper()
+	ctx := canonicalClient(t, m)
+	c := m.Conn()
+	closeAfter(t, c)
+	id := start(t, func() (canonical.TPMManufacturer, error) { return ctx.GetManufacturer() })
+	pcr := start(t, func() ([]byte, error) { return legacy.ReadPCR(c, 0, legacy.AlgSHA256) })
+	clock, err := (tpm2.ReadClock{}).Execute(m)
+	require.NoError(t, err)
+	assert.NotNil(t, clock)
+	assert.NotZero(t, id())
+	assert.Len(t, pcr(), 32)
 }
 
 // Start an independent client call. Check its result on the test goroutine.

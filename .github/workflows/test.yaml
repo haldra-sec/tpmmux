@@ -48,3 +48,61 @@ jobs:
         run: docker build -f integration/Dockerfile -t tpmmux-test .
       - name: Run integration tests offline
         run: docker run --rm --network=none tpmmux-test
+
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: integration/go.sum
+
+      - name: Build the Linux device tests
+        working-directory: integration
+        run: |
+          CGO_ENABLED=0 go test -tags=tpmdevice -c -o "$RUNNER_TEMP/device.test" .
+          if [[ -c /dev/tpmrm0 && -r /dev/tpmrm0 && -w /dev/tpmrm0 ]]; then
+            "$RUNNER_TEMP/device.test" -test.v -test.timeout=30s
+          else
+            echo "No accessible TPM on the runner."
+          fi
+
+      - name: Install QEMU and swtpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox-static cpio qemu-system-x86 swtpm
+
+      - name: Test through the Linux TPM resource manager
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          # Boot a distribution kernel with just BusyBox and the test binary.
+          kernel=$(apt-cache depends linux-image-virtual | awk '/Depends: linux-image-.*-generic$/ {print $2}')
+          apt-get download "$kernel"
+          dpkg-deb -x linux-image-*.deb kernel
+          mkdir -p root/{dev,proc,sys,tmp}
+          cp "$(command -v busybox)" device.test root/
+          cat > root/init <<'EOF'
+          #!/busybox sh
+          trap '/busybox poweroff -f' EXIT
+          /busybox mount -t devtmpfs devtmpfs /dev
+          /busybox mount -t proc proc /proc
+          /busybox mount -t sysfs sysfs /sys
+          /device.test -test.v -test.count=10 -test.shuffle=on -test.timeout=30s
+          EOF
+          chmod +x root/init
+          (cd root && find . | cpio -o -H newc) > initramfs
+
+          state=$(mktemp -d)
+          swtpm socket --tpm2 --tpmstate dir="$state" --ctrl type=unixio,path="$state/tpm.sock" --daemon --terminate
+          timeout 2m qemu-system-x86_64 -m 512 -nic none -display none -serial stdio -no-reboot \
+            -kernel kernel/boot/vmlinuz-* -initrd initramfs -append 'console=ttyS0 quiet panic=1' \
+            -chardev socket,id=ctrl,path="$state/tpm.sock" -tpmdev emulator,id=tpm0,chardev=ctrl \
+            -device tpm-tis,tpmdev=tpm0 | tee console.log
+          grep -q '^--- PASS: TestDevicePacketTransport' console.log
+          grep -q '^--- PASS: TestDeviceRawStream' console.log
+          grep -q '^PASS' console.log

@@ -59,21 +59,6 @@ func TestConcurrentClientsOnRawStream(t *testing.T) {
 	checkReplies(t, m)
 }
 
-// Use three commands with different reply formats so a mix-up is observable.
-func checkReplies(t *testing.T, m *tpmmux.Mux) {
-	t.Helper()
-	ctx := canonicalClient(t, m)
-	c := m.Conn()
-	closeAfter(t, c)
-	id := start(t, func() (canonical.TPMManufacturer, error) { return ctx.GetManufacturer() })
-	pcr := start(t, func() ([]byte, error) { return legacy.ReadPCR(c, 0, legacy.AlgSHA256) })
-	clock, err := (tpm2.ReadClock{}).Execute(m)
-	require.NoError(t, err)
-	assert.NotNil(t, clock)
-	assert.NotZero(t, id())
-	assert.Len(t, pcr(), 32)
-}
-
 func TestClosingMuxReturnsDeviceToOwner(t *testing.T) {
 	sim := openSimulator(t)
 	m := packetMux(t, sim)
