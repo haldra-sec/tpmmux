@@ -19,26 +19,43 @@ the daemon's open connection, even if they use different TPM libraries.
 go get github.com/haldra-sec/tpmmux
 ```
 
-Wrap an open [go-tpm transport]. For a raw TPM stream, use
-`tpmmux.NewFromReadWriter(device)`.
+We open `/dev/tpmrm0` once and pass the mux to each [go-tpm] command.
+Here's a complete program that reads the TPM's clock in milliseconds.
 
 ```go
-mux := tpmmux.New(device)
-defer mux.Close()
-```
+package main
 
-Pass `mux` to a [go-tpm command][clock] just as you would `device`.
-Here we read the TPM's clock in milliseconds.
+import (
+	"fmt"
 
-```go
-reply, err := (tpm2.ReadClock{}).Execute(mux)
-if err != nil {
-	return err
+	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport/linuxtpm"
+	"github.com/haldra-sec/tpmmux"
+)
+
+func main() {
+	device, err := linuxtpm.Open("/dev/tpmrm0")
+	if err != nil {
+		panic(err)
+	}
+	defer device.Close()
+
+	mux := tpmmux.New(device)
+	defer mux.Close()
+
+	reply, err := (tpm2.ReadClock{}).Execute(mux)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(reply.CurrentTime.ClockInfo.Clock, "ms")
 }
-fmt.Println(reply.CurrentTime.ClockInfo.Clock)
 ```
 
-If a library expects an `io.ReadWriter`, give it a connection of its own.
+`mux.Close()` waits for the last command to finish and leaves the device
+open. If you have a raw TPM stream, use `tpmmux.NewFromReadWriter(device)`.
+
+If a library expects an `io.ReadWriter`, give each handler a connection
+of its own.
 
 ```go
 monitor := mux.Conn()
@@ -52,17 +69,9 @@ The handlers can run concurrently. Each reads its own replies and can
 close its connection without affecting the other. The daemon still has
 to check permissions. Both connections can send any TPM command.
 
-## Try it locally
-
 The [signing example][example] uses Canonical's and Google's Go clients
-on the same simulator. It needs Go 1.24 or later and a C compiler.
-
-```sh
-go test -race ./...
-(cd integration && go test -race -tags=integration ./...)
-```
+on the same connection.
 
 [udev]: https://github.com/tpm2-software/tpm2-tss/blob/master/dist/tpm-udev.rules
-[go-tpm transport]: https://pkg.go.dev/github.com/google/go-tpm/tpm2/transport#TPM
-[clock]: https://pkg.go.dev/github.com/google/go-tpm/tpm2#ReadClock
+[go-tpm]: https://pkg.go.dev/github.com/google/go-tpm/tpm2
 [example]: integration/example_test.go
