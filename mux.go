@@ -59,22 +59,11 @@ func complete(b []byte) bool {
 	return err == nil && n == len(b)
 }
 
-type request struct {
-	ctx     context.Context
-	command []byte
-	result  chan<- result
-}
-
-type result struct {
-	reply []byte
-	err   error
-}
-
 // Mux shares a [Transport] between concurrent callers. Create one with [New].
 type Mux struct {
-	requests chan request
+	exchange func([]byte) ([]byte, error)
+	busy     chan struct{}
 	stop     chan struct{}
-	done     chan struct{}
 	once     sync.Once
 }
 
@@ -96,13 +85,11 @@ func New(t Transport) *Mux {
 
 // Each adapter returns one complete reply owned by the caller.
 func startMux(exchange func([]byte) ([]byte, error)) *Mux {
-	m := &Mux{
-		requests: make(chan request),
+	return &Mux{
+		exchange: exchange,
+		busy:     make(chan struct{}, 1),
 		stop:     make(chan struct{}),
-		done:     make(chan struct{}),
 	}
-	go m.serve(exchange)
-	return m
 }
 
 // Send exchanges one complete command for its reply. The caller owns the
@@ -122,46 +109,36 @@ func (m *Mux) SendContext(ctx context.Context, command []byte) ([]byte, error) {
 	if !complete(command) {
 		return nil, ErrPacket
 	}
-	out := make(chan result, 1)
+	// The caller holds the transport for one complete exchange. Waiting
+	// on a channel lets queued callers cancel without a worker goroutine.
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-m.stop:
 		return nil, ErrClosed
-	case m.requests <- request{ctx, command, out}:
-		r := <-out
-		return r.reply, r.err
+	case m.busy <- struct{}{}:
 	}
-}
+	defer func() { <-m.busy }()
 
-// One goroutine owns the transport. After a failed exchange there may still
-// be bytes waiting for us. Stop before another caller can receive them.
-func (m *Mux) serve(exchange func([]byte) ([]byte, error)) {
-	defer close(m.done)
-	for {
-		var r request
-		select {
-		case <-m.stop:
-			return
-		case r = <-m.requests:
-		}
-		// Both cases may have been ready at the same time.
-		if m.stopped() {
-			r.result <- result{err: ErrClosed}
-			return
-		}
-		if err := r.ctx.Err(); err != nil {
-			r.result <- result{err: err}
-			continue
-		}
-		reply, err := exchange(r.command)
-		if err != nil {
-			m.stopAccepting()
-			r.result <- result{err: err}
-			return
-		}
-		r.result <- result{reply: reply}
+	// Close or cancellation can race with the previous caller finishing.
+	if m.stopped() {
+		return nil, ErrClosed
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// A failed or interrupted exchange can leave reply bytes on the
+	// transport. Stop the mux before releasing it, even on a panic.
+	success := false
+	defer func() {
+		if !success {
+			m.stopAccepting()
+		}
+	}()
+	reply, err := m.exchange(command)
+	success = err == nil
+	return reply, err
 }
 
 func (m *Mux) stopped() bool {
@@ -173,8 +150,6 @@ func (m *Mux) stopped() bool {
 	}
 }
 
-// Both Close and a failed exchange stop new work. Only Close waits for
-// the transport goroutine to finish.
 func (m *Mux) stopAccepting() {
 	m.once.Do(func() { close(m.stop) })
 }
@@ -183,6 +158,8 @@ func (m *Mux) stopAccepting() {
 // The underlying transport stays open. Set any I/O deadlines on that transport.
 func (m *Mux) Close() error {
 	m.stopAccepting()
-	<-m.done
+	// Take a turn to wait for the last exchange, then let other closers in.
+	m.busy <- struct{}{}
+	<-m.busy
 	return nil
 }

@@ -211,6 +211,14 @@ func TestTransportFailurePreservesCompletedReplies(t *testing.T) {
 	assert.Equal(t, packet(1), readPart(t, c, 12))
 }
 
+func TestTransportPanicStopsMux(t *testing.T) {
+	m := newMux(t, func([]byte) ([]byte, error) { panic("interrupted") })
+	require.PanicsWithValue(t, "interrupted", func() { _, _ = m.Send(packet(1)) })
+
+	_, err := m.Send(packet(2))
+	assert.ErrorIs(t, err, ErrClosed)
+}
+
 func TestConcurrentClose(t *testing.T) {
 	m := noSend(t)
 	const clients = 16

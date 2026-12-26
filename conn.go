@@ -50,8 +50,8 @@ func (c *Conn) Write(p []byte) (int, error) {
 	if cmd == nil {
 		return len(p), nil
 	}
+	defer clear(cmd)
 	reply, err := c.mux.SendContext(c.ctx, cmd)
-	clear(cmd)
 	if err != nil {
 		if err == context.Canceled && c.ctx.Err() != nil {
 			return 0, io.ErrClosedPipe

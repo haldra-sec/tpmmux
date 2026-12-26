@@ -294,6 +294,17 @@ func TestConnLeavesCallerBufferIntact(t *testing.T) {
 	assert.Equal(t, packet(1), b)
 }
 
+func TestConnClearsCommandOnTransportPanic(t *testing.T) {
+	var sent []byte
+	m := newMux(t, func(cmd []byte) ([]byte, error) {
+		sent = cmd
+		panic("interrupted")
+	})
+	c := newConn(t, m)
+	require.PanicsWithValue(t, "interrupted", func() { _, _ = c.Write(packet(1)) })
+	assert.Equal(t, make([]byte, 12), sent)
+}
+
 func TestConnReadRacingClose(t *testing.T) {
 	c := newConn(t, newMux(t, echo))
 	writePart(t, c, packet(1))
