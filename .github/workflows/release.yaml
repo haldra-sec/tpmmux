@@ -51,6 +51,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      attestations: write
       contents: write
       id-token: write
     steps:
@@ -79,3 +80,18 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             checksums.txt
           sha256sum --strict --check checksums.txt
+      - name: Attest the source archive
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/tpmmux-*.tar.gz
+      - name: Verify and attach the build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          jq -ce . "$BUNDLE" > provenance.intoto.jsonl
+          gh attestation verify dist/tpmmux-*.tar.gz --repo "$GITHUB_REPOSITORY" \
+            --bundle provenance.intoto.jsonl --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" \
+            --cert-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF"
+          gh release upload "$GITHUB_REF_NAME" provenance.intoto.jsonl
