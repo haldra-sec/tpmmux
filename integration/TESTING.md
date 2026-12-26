@@ -1,7 +1,8 @@
 # Testing tpmmux
 
-Run `go test ./...` at the root of the repo to test the mux with Go 1.23
-or later. Add `-race` to check concurrent use.
+Both modules use the Go version in [go.mod](../go.mod). Run
+`go test ./...` at the root of the repo to test the mux. Add `-race`
+to check concurrent use.
 
 The integration tests use [Google's TPM simulator][simulator]. They run
 in a separate Go module so the mux itself has no dependency on cgo or
@@ -21,7 +22,7 @@ simulator.
 
 ## With Go
 
-You'll need Go 1.24 or later, a C compiler and the OpenSSL headers
+You'll need a C compiler and the OpenSSL headers
 (`libssl-dev` on Debian or `openssl` with Homebrew).
 
 ```sh

@@ -1,6 +1,6 @@
 module github.com/haldra-sec/tpmmux/integration
 
-go 1.24.0
+go 1.27.5
 
 require (
 	github.com/canonical/go-tpm2 v1.17.0
