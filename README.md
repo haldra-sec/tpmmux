@@ -27,27 +27,35 @@ mux := tpmmux.New(device)
 defer mux.Close()
 ```
 
-In the signing handler, `key` is the ECDSA key we chose for the web
-server. The server supplies a SHA-256 digest.
+Pass `mux` to a [go-tpm command][clock] just as you would `device`.
+Here we read the TPM's clock in milliseconds.
 
 ```go
-sign := func(digest [32]byte) (*tpm2.SignResponse, error) {
-	return (tpm2.Sign{
-		KeyHandle:  key,
-		Digest:     tpm2.TPM2BDigest{Buffer: digest[:]},
-		Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck},
-	}).Execute(mux)
+reply, err := (tpm2.ReadClock{}).Execute(mux)
+if err != nil {
+	return err
 }
+fmt.Println(reply.CurrentTime.ClockInfo.Clock)
 ```
 
-The mux sends one command at a time and leaves the device open on
-close. Give each client that expects an `io.ReadWriter` its own
-`mux.Conn()`. Anyone with a connection can send arbitrary TPM commands.
+If a library expects an `io.ReadWriter`, give it a connection of its own.
+
+```go
+monitor := mux.Conn()
+defer monitor.Close()
+
+signer := mux.Conn()
+defer signer.Close()
+```
+
+The handlers can run concurrently. Each reads its own replies and can
+close its connection without affecting the other. The daemon still has
+to check permissions. Both connections can send any TPM command.
 
 ## Try it locally
 
-The [example] uses Canonical's and Google's Go clients on the same
-simulator. It needs Go 1.24 or later and a C compiler.
+The [signing example][example] uses Canonical's and Google's Go clients
+on the same simulator. It needs Go 1.24 or later and a C compiler.
 
 ```sh
 go test -race ./...
@@ -56,4 +64,5 @@ go test -race ./...
 
 [udev]: https://github.com/tpm2-software/tpm2-tss/blob/master/dist/tpm-udev.rules
 [go-tpm transport]: https://pkg.go.dev/github.com/google/go-tpm/tpm2/transport#TPM
+[clock]: https://pkg.go.dev/github.com/google/go-tpm/tpm2#ReadClock
 [example]: integration/example_test.go
