@@ -11,9 +11,11 @@ import (
 
 // NewFromReadWriter borrows a stream of raw TPM packets. The device must
 // accept a complete command in one Write. Replies may arrive in pieces.
+// On Linux, pass the open TPM *os.File directly so the mux can wait for
+// the device to signal that a reply is ready.
 // If the device uses extra framing, pass an adapter to [New] instead.
 func NewFromReadWriter(rw io.ReadWriter) *Mux {
-	s := &stream{rw: rw}
+	s := &stream{rw: deviceStream(rw)}
 	return startMux(s.exchange)
 }
 

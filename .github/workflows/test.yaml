@@ -92,7 +92,7 @@ jobs:
           /busybox mount -t devtmpfs devtmpfs /dev
           /busybox mount -t proc proc /proc
           /busybox mount -t sysfs sysfs /sys
-          /device.test -test.v -test.timeout=30s
+          /device.test -test.v -test.count=10 -test.shuffle=on -test.timeout=30s
           EOF
           chmod +x root/init
           (cd root && find . | cpio -o -H newc) > initramfs
