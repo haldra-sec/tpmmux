@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -109,15 +110,19 @@ func TestExpiredDeadlineDoesNotReachDevice(t *testing.T) {
 }
 
 func TestCancelWhileWaiting(t *testing.T) {
-	m, started, release := heldMux(t, echo)
-	first := sendAsync(context.Background(), m, 1)
-	await(t, started)
-	ctx, cancel := context.WithCancel(context.Background())
-	second := sendAsync(ctx, m, 2)
-	cancel()
-	require.ErrorIs(t, await(t, second).err, context.Canceled)
-	release()
-	require.NoError(t, await(t, first).err)
+	synctest.Test(t, func(t *testing.T) {
+		m, started, release := heldMux(t, echo)
+		first := sendAsync(context.Background(), m, 1)
+		await(t, started)
+		ctx, cancel := context.WithCancel(context.Background())
+		second := sendAsync(ctx, m, 2)
+		synctest.Wait()
+		require.Empty(t, second)
+		cancel()
+		require.ErrorIs(t, await(t, second).err, context.Canceled)
+		release()
+		require.NoError(t, await(t, first).err)
+	})
 }
 
 func TestCancelAfterDispatchReturnsReply(t *testing.T) {
@@ -134,17 +139,22 @@ func TestCancelAfterDispatchReturnsReply(t *testing.T) {
 }
 
 func TestCloseWaitsForCurrentCommand(t *testing.T) {
-	m, started, release := heldMux(t, echo)
-	first := sendAsync(context.Background(), m, 1)
-	await(t, started)
-	closed := make(chan error, 1)
-	go func() { closed <- m.Close() }()
-	second := sendAsync(context.Background(), m, 2)
-	require.ErrorIs(t, await(t, second).err, ErrClosed)
-	assert.Empty(t, closed)
-	release()
-	require.NoError(t, await(t, first).err)
-	require.NoError(t, await(t, closed))
+	synctest.Test(t, func(t *testing.T) {
+		m, started, release := heldMux(t, echo)
+		first := sendAsync(context.Background(), m, 1)
+		await(t, started)
+		second := sendAsync(context.Background(), m, 2)
+		synctest.Wait()
+		require.Empty(t, second)
+		closed := make(chan error, 1)
+		go func() { closed <- m.Close() }()
+		require.ErrorIs(t, await(t, second).err, ErrClosed)
+		synctest.Wait()
+		assert.Empty(t, closed)
+		release()
+		require.NoError(t, await(t, first).err)
+		require.NoError(t, await(t, closed))
+	})
 }
 
 func TestCloseIsIdempotent(t *testing.T) {
@@ -168,20 +178,23 @@ func TestClosedMuxReportsClosedBeforeCheckingLength(t *testing.T) {
 }
 
 func TestTransportFailureWakesWaitingClients(t *testing.T) {
-	m, started, release := heldMux(t, func([]byte) ([]byte, error) {
-		return nil, io.ErrUnexpectedEOF
+	synctest.Test(t, func(t *testing.T) {
+		m, started, release := heldMux(t, func([]byte) ([]byte, error) {
+			return nil, io.ErrUnexpectedEOF
+		})
+		first := sendAsync(context.Background(), m, 1)
+		await(t, started)
+		var waiting [16]<-chan outcome
+		for i := range waiting {
+			waiting[i] = sendAsync(context.Background(), m, byte(i+2))
+		}
+		synctest.Wait()
+		release()
+		require.ErrorIs(t, await(t, first).err, io.ErrUnexpectedEOF)
+		for _, result := range waiting {
+			require.ErrorIs(t, await(t, result).err, ErrClosed)
+		}
 	})
-	first := sendAsync(context.Background(), m, 1)
-	await(t, started)
-	var waiting [16]<-chan outcome
-	for i := range waiting {
-		waiting[i] = sendAsync(context.Background(), m, byte(i+2))
-	}
-	release()
-	require.ErrorIs(t, await(t, first).err, io.ErrUnexpectedEOF)
-	for _, result := range waiting {
-		require.ErrorIs(t, await(t, result).err, ErrClosed)
-	}
 }
 
 func TestTransportFailurePreservesCompletedReplies(t *testing.T) {

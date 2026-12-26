@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -187,19 +188,23 @@ func TestConnWriteReturnsTransportError(t *testing.T) {
 }
 
 func TestConnCloseStopsWaitingWrite(t *testing.T) {
-	m, started, release := heldMux(t, echo)
-	first := sendAsync(context.Background(), m, 1)
-	await(t, started)
-	c := newConn(t, m)
-	queued := make(chan error, 1)
-	go func() {
-		_, err := c.Write(packet(2))
-		queued <- err
-	}()
-	require.NoError(t, c.Close())
-	require.ErrorIs(t, await(t, queued), io.ErrClosedPipe)
-	release()
-	require.NoError(t, await(t, first).err)
+	synctest.Test(t, func(t *testing.T) {
+		m, started, release := heldMux(t, echo)
+		first := sendAsync(context.Background(), m, 1)
+		await(t, started)
+		c := newConn(t, m)
+		queued := make(chan error, 1)
+		go func() {
+			_, err := c.Write(packet(2))
+			queued <- err
+		}()
+		synctest.Wait()
+		require.Empty(t, queued)
+		require.NoError(t, c.Close())
+		require.ErrorIs(t, await(t, queued), io.ErrClosedPipe)
+		release()
+		require.NoError(t, await(t, first).err)
+	})
 }
 
 func TestConnCloseLeavesOtherClientsUsable(t *testing.T) {
