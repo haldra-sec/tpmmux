@@ -1,5 +1,7 @@
 # tpmmux
 
+[![OpenSSF Scorecard][scorecard-badge]][scorecard]
+
 `tpmmux` is a Go library for multiplexing a single TPM 2.0 connection.
 
 On Linux, the file permissions on `/dev/tpmrm0` give you no way to
@@ -69,5 +71,7 @@ The handlers can run concurrently. Each reads its own replies and can
 close its connection without affecting the other. The daemon still has
 to check permissions. Both connections can send any TPM command.
 
+[scorecard-badge]: https://api.scorecard.dev/projects/github.com/haldra-sec/tpmmux/badge
+[scorecard]: https://scorecard.dev/viewer/?uri=github.com/haldra-sec/tpmmux
 [udev]: https://github.com/tpm2-software/tpm2-tss/blob/master/dist/tpm-udev.rules
 [go-tpm]: https://pkg.go.dev/github.com/google/go-tpm/tpm2
