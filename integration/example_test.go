@@ -14,7 +14,7 @@ import (
 	canonical "github.com/canonical/go-tpm2"
 	"github.com/canonical/go-tpm2/objectutil"
 	"github.com/google/go-tpm/tpm2"
-	"github.com/haldra-sec/tpmmux"
+	"github.com/haldras/tpmmux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
