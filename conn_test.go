@@ -214,3 +214,66 @@ func TestConnRejectsPartialWriteAfterMuxClose(t *testing.T) {
 	_, err := c.Write(packet(1)[:2])
 	assert.ErrorIs(t, err, ErrClosed)
 }
+
+// Keep a reference to the original bytes so these tests can distinguish
+// clearing a buffer from dropping the connection's reference to it.
+func TestCloseClearsPartialCommand(t *testing.T) {
+	c := newConn(t, noSend(t))
+	writePart(t, c, packet(1)[:11])
+	data := c.command
+	require.NoError(t, c.Close())
+	assert.Nil(t, c.command)
+	assert.Equal(t, make([]byte, 11), data)
+}
+
+func TestCloseClearsUnreadReply(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	writePart(t, c, packet(1))
+	data := c.reply
+	readPart(t, c, 5)
+	require.NoError(t, c.Close())
+	assert.Nil(t, c.reply)
+	assert.Equal(t, make([]byte, 12), data)
+}
+
+func TestCloseDuringSendDiscardsLateReply(t *testing.T) {
+	m, started, release := heldMux(t)
+	defer release()
+	c := newConn(t, m)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := c.Write(packet(1))
+		sent <- err
+	}()
+	await(t, started)
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	require.NoError(t, await(t, closed))
+	release()
+	require.NoError(t, await(t, sent))
+	assert.Nil(t, c.reply)
+}
+
+func TestConnLeavesCallerBufferIntact(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	b := packet(1)
+	writePart(t, c, b)
+	require.NoError(t, c.Close())
+	assert.Equal(t, packet(1), b)
+}
+
+func TestConnReadRacingClose(t *testing.T) {
+	c := newConn(t, newMux(t, echo))
+	writePart(t, c, packet(1))
+	closing := make(chan error, 1)
+	go func() { closing <- c.Close() }()
+	buf := make([]byte, 12)
+	n, err := c.Read(buf)
+	require.NoError(t, await(t, closing))
+	if err != nil {
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+		assert.Zero(t, n)
+		return
+	}
+	assert.Equal(t, packet(1), buf[:n])
+}
