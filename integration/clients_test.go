@@ -78,3 +78,16 @@ func TestClosingMuxReturnsDeviceToOwner(t *testing.T) {
 	_, _, err := legacy.ReadClock(sim)
 	assert.NoError(t, err)
 }
+
+func TestNewMuxAfterSimulatorReset(t *testing.T) {
+	sim := openSimulator(t)
+	m := packetMux(t, sim)
+	before, err := (tpm2.ReadClock{}).Execute(m)
+	require.NoError(t, err)
+	require.NoError(t, m.Close())
+
+	require.NoError(t, sim.Reset())
+	after, err := (tpm2.ReadClock{}).Execute(packetMux(t, sim))
+	require.NoError(t, err)
+	assert.Greater(t, after.CurrentTime.ClockInfo.ResetCount, before.CurrentTime.ClockInfo.ResetCount)
+}
