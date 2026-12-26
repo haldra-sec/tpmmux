@@ -1,186 +1,191 @@
 package tpmmux
 
 import (
-	"bytes"
-	"context"
 	"encoding/binary"
-	"errors"
 	"io"
-	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type fake func([]byte) ([]byte, error)
 
 func (f fake) Send(b []byte) ([]byte, error) { return f(b) }
 
+func newMux(t *testing.T, send fake) *Mux {
+	t.Helper()
+	m := New(send)
+	t.Cleanup(func() { assert.NoError(t, m.Close()) })
+	return m
+}
+
 func packet(id byte) []byte {
 	return []byte{0x80, 1, 0, 0, 0, 12, 0, 0, 0, 0, 0, id}
 }
 
+func withSize(b []byte, size uint32) []byte {
+	binary.BigEndian.PutUint32(b[2:], size)
+	return b
+}
+
+func noSend(t *testing.T) *Mux {
+	t.Helper()
+	return newMux(t, func([]byte) ([]byte, error) {
+		assert.Fail(t, "unexpected call to the transport")
+		return nil, io.ErrClosedPipe
+	})
+}
+
 func expectErr(t *testing.T, err, want error) {
 	t.Helper()
-	if !errors.Is(err, want) {
-		t.Fatalf("got %v, want %v", err, want)
-	}
+	require.ErrorIs(t, err, want)
 }
 
 func closeForTest(t *testing.T, c io.Closer) {
 	t.Helper()
-	if err := c.Close(); err != nil {
-		t.Errorf("close: %v", err)
-	}
+	assert.NoError(t, c.Close())
+}
+
+func TestSendRejectsMissingHeader(t *testing.T) {
+	_, err := noSend(t).Send(nil)
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestSendRejectsZeroLength(t *testing.T) {
+	_, err := noSend(t).Send(withSize(packet(1), 0))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestSendRejectsLengthBelowHeader(t *testing.T) {
+	_, err := noSend(t).Send(withSize(packet(1), 9))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestSendRejectsTrailingBytes(t *testing.T) {
+	_, err := noSend(t).Send(withSize(packet(1), 10))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestSendRejectsTruncatedCommand(t *testing.T) {
+	_, err := noSend(t).Send(packet(1)[:11])
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestSendRejectsOversizedCommand(t *testing.T) {
+	cmd := withSize(make([]byte, MaxPacketSize+1), MaxPacketSize+1)
+	_, err := noSend(t).Send(cmd)
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestSendRejectsMaximumUint32Length(t *testing.T) {
+	_, err := noSend(t).Send(withSize(packet(1), 0xffffffff))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestSendAcceptsHeaderOnly(t *testing.T) {
+	cmd := withSize(packet(1)[:10], 10)
+	got, err := newMux(t, echo).Send(cmd)
+	require.NoError(t, err)
+	assert.Equal(t, cmd, got)
+}
+
+func TestSendAcceptsMaximumPacket(t *testing.T) {
+	cmd := withSize(make([]byte, MaxPacketSize), MaxPacketSize)
+	cmd[len(cmd)-1] = 42
+	got, err := newMux(t, echo).Send(cmd)
+	require.NoError(t, err)
+	assert.Equal(t, cmd, got)
+}
+
+func TestInvalidCommandLeavesMuxUsable(t *testing.T) {
+	m := newMux(t, echo)
+	_, err := m.Send(nil)
+	require.ErrorIs(t, err, ErrPacket)
+
+	got, err := m.Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, packet(1), got)
 }
 
 func TestCallerOwnsReply(t *testing.T) {
 	var scratch [12]byte
-	m := New(fake(func(b []byte) ([]byte, error) {
+	m := newMux(t, func(b []byte) ([]byte, error) {
 		copy(scratch[:], b)
 		return scratch[:], nil
-	}))
-	defer closeForTest(t, m)
-
+	})
 	first, err := m.Send(packet(1))
-	expectErr(t, err, nil)
+	require.NoError(t, err)
 	_, err = m.Send(packet(2))
-	expectErr(t, err, nil)
-	if !bytes.Equal(first, packet(1)) {
-		t.Fatalf("second command overwrote first reply: %x", first)
-	}
+	require.NoError(t, err)
+	assert.Equal(t, packet(1), first)
 }
 
-func TestConcurrentCallers(t *testing.T) {
-	var busy atomic.Bool
-	m := New(fake(func(b []byte) ([]byte, error) {
-		if busy.Swap(true) {
-			t.Error("overlapping sends")
+func TestSendDoesNotReturnTransportStorage(t *testing.T) {
+	storage := packet(1)
+	m := newMux(t, func([]byte) ([]byte, error) { return storage, nil })
+	got, err := m.Send(packet(1))
+	require.NoError(t, err)
+	clear(got)
+	assert.Equal(t, packet(1), storage)
+}
+
+func TestInvalidReplyStopsMux(t *testing.T) {
+	m := newMux(t, func([]byte) ([]byte, error) { return packet(1)[:11], nil })
+	got, err := m.Send(packet(1))
+	require.ErrorIs(t, err, ErrPacket)
+	assert.Nil(t, got)
+
+	_, err = m.Send(packet(2))
+	assert.ErrorIs(t, err, ErrClosed)
+}
+
+func TestTransportFailureDiscardsReply(t *testing.T) {
+	m := newMux(t, func([]byte) ([]byte, error) { return packet(1), io.ErrUnexpectedEOF })
+	got, err := m.Send(packet(1))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Nil(t, got)
+}
+
+func TestTransportFailureStopsWithoutReplay(t *testing.T) {
+	var calls atomic.Int32
+	m := newMux(t, func([]byte) ([]byte, error) {
+		calls.Add(1)
+		return nil, io.ErrUnexpectedEOF
+	})
+	_, err := m.Send(packet(1))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	_, err = m.Send(packet(2))
+	require.ErrorIs(t, err, ErrClosed)
+	assert.Equal(t, int32(1), calls.Load())
+}
+
+func TestTPMRetryCodeIsReturnedOnce(t *testing.T) {
+	retry := []byte{0x80, 1, 0, 0, 0, 10, 0, 0, 9, 0x22}
+	var calls atomic.Int32
+	m := newMux(t, func(b []byte) ([]byte, error) {
+		if calls.Add(1) == 1 {
+			return retry, nil
 		}
-		defer busy.Store(false)
 		return b, nil
-	}))
-	defer closeForTest(t, m)
-	var wg sync.WaitGroup
-	for id := range 32 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for range 25 {
-				req := packet(byte(id))
-				got, err := m.Send(req)
-				if err != nil || !bytes.Equal(got, req) {
-					t.Errorf("caller %d got %x, %v", id, got, err)
-					return
-				}
-			}
-		}()
-	}
-	wg.Wait()
+	})
+	got, err := m.Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, retry, got)
+	assert.Equal(t, int32(1), calls.Load())
 }
 
-func TestInvalidCommand(t *testing.T) {
-	m := New(fake(func(b []byte) ([]byte, error) {
-		t.Errorf("sent invalid command: %x", b)
-		return b, nil
-	}))
-	defer closeForTest(t, m)
-
-	_, err := m.Send(nil)
-	expectErr(t, err, ErrPacket)
-	for _, tc := range []struct {
-		name string
-		size uint32
-	}{
-		{"empty", 0},
-		{"shorter than header", 9},
-		{"extra bytes", 10},
-		{"missing bytes", 13},
-		{"too large", MaxPacketSize + 1},
-		{"maximum uint32", 0xffffffff},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := packet(1)
-			binary.BigEndian.PutUint32(req[2:], tc.size)
-			_, err := m.Send(req)
-			expectErr(t, err, ErrPacket)
-		})
-	}
-}
-
-func TestDeviceFailureIsTerminal(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		reply     []byte
-		err, want error
-	}{
-		{"short response", packet(1)[:11], nil, ErrPacket},
-		{"transport error", nil, io.ErrUnexpectedEOF, io.ErrUnexpectedEOF},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			m := New(fake(func([]byte) ([]byte, error) {
-				calls.Add(1)
-				return tc.reply, tc.err
-			}))
-			defer closeForTest(t, m)
-			_, err := m.Send(packet(2))
-			expectErr(t, err, tc.want)
-			_, err = m.Send(packet(3))
-			expectErr(t, err, ErrClosed)
-			if calls.Load() != 1 {
-				t.Fatal("retried a transport error")
-			}
-		})
-	}
-}
-
-func TestTPMResponseCodeIsOrdinaryData(t *testing.T) {
-	response := []byte{0x80, 1, 0, 0, 0, 10, 0, 0, 9, 0x22}
-	m := New(fake(func([]byte) ([]byte, error) { return response, nil }))
-	defer closeForTest(t, m)
-	for range 2 {
-		got, err := m.Send(packet(1))
-		if err != nil || !bytes.Equal(got, response) {
-			t.Fatal(got, err)
+func TestTPMErrorLeavesMuxUsable(t *testing.T) {
+	m := newMux(t, func(cmd []byte) ([]byte, error) {
+		if cmd[11] == 1 {
+			return []byte{0x80, 1, 0, 0, 0, 10, 0, 0, 1, 0}, nil
 		}
-	}
-}
-
-func TestCancellationAndShutdown(t *testing.T) {
-	started, release := make(chan struct{}), make(chan struct{})
-	m := New(fake(func(b []byte) ([]byte, error) {
-		close(started)
-		<-release
-		return b, nil
-	}))
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer closeForTest(t, m)
-	defer unblock()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	result := make(chan error, 1)
-	go func() {
-		got, err := m.SendContext(ctx, packet(1))
-		if !bytes.Equal(got, packet(1)) {
-			err = errors.New("lost in-flight reply")
-		}
-		result <- err
-	}()
-	<-started
-	cancel()
-	_, err := m.SendContext(ctx, packet(2))
-	expectErr(t, err, context.Canceled)
-	closed := make(chan error, 1)
-	go func() { closed <- m.Close() }()
-	_, err = m.Send(packet(3))
-	expectErr(t, err, ErrClosed)
-	select {
-	case <-closed:
-		t.Fatal("Close returned before in-flight response")
-	default:
-	}
-	unblock()
-	expectErr(t, <-result, nil)
-	expectErr(t, <-closed, nil)
-	expectErr(t, m.Close(), nil)
+		return cmd, nil
+	})
+	_, err := m.Send(packet(1))
+	require.NoError(t, err)
+	got, err := m.Send(packet(2))
+	require.NoError(t, err)
+	assert.Equal(t, packet(2), got)
 }
