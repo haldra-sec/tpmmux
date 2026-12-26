@@ -23,12 +23,12 @@ type device struct{ mux *tpmmux.Mux }
 func (d device) Open() (canonical.Transport, error) { return d.mux.Conn(), nil }
 func (d device) String() string                     { return "tpmmux" }
 
-func closeAfter(t *testing.T, c io.Closer) {
+func closeAfter(t testing.TB, c io.Closer) {
 	t.Helper()
 	t.Cleanup(func() { assert.NoError(t, c.Close()) })
 }
 
-func openSimulator(t *testing.T) *simulator.Simulator {
+func openSimulator(t testing.TB) *simulator.Simulator {
 	t.Helper()
 	sim, err := simulator.Get()
 	require.NoError(t, err)
@@ -36,7 +36,7 @@ func openSimulator(t *testing.T) *simulator.Simulator {
 	return sim
 }
 
-func packetMux(t *testing.T, sim io.ReadWriter) *tpmmux.Mux {
+func packetMux(t testing.TB, sim io.ReadWriter) *tpmmux.Mux {
 	t.Helper()
 	m := tpmmux.New(transport.FromReadWriter(sim))
 	closeAfter(t, m)

@@ -15,7 +15,7 @@ import (
 
 func echo(b []byte) ([]byte, error) { return b, nil }
 
-func newConn(t *testing.T, m *Mux) *Conn {
+func newConn(t testing.TB, m *Mux) *Conn {
 	t.Helper()
 	c := m.Conn()
 	t.Cleanup(func() { assert.NoError(t, c.Close()) })
