@@ -70,8 +70,9 @@ close its connection without affecting the other. The daemon still has
 to check permissions. Both connections can send any TPM command.
 
 The [signing example][example] uses Canonical's and Google's Go clients
-on the same connection.
+on the same connection. It runs as part of the [integration tests][tests].
 
 [udev]: https://github.com/tpm2-software/tpm2-tss/blob/master/dist/tpm-udev.rules
 [go-tpm]: https://pkg.go.dev/github.com/google/go-tpm/tpm2
 [example]: integration/example_test.go
+[tests]: integration/TESTING.md
