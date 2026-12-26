@@ -1,6 +1,6 @@
 # tpmmux
 
-[![OpenSSF Scorecard][scorecard-badge]][scorecard]
+[![OpenSSF Scorecard][scorecard-badge]][scorecard] [![OpenSSF Baseline][baseline-badge]][baseline]
 
 `tpmmux` is a Go library for multiplexing a single TPM 2.0 connection.
 
@@ -73,5 +73,7 @@ to check permissions. Both connections can send any TPM command.
 
 [scorecard-badge]: https://api.scorecard.dev/projects/github.com/haldra-sec/tpmmux/badge
 [scorecard]: https://scorecard.dev/viewer/?uri=github.com/haldra-sec/tpmmux
+[baseline-badge]: https://www.bestpractices.dev/projects/18804/baseline
+[baseline]: https://www.bestpractices.dev/projects/18804/baseline-1
 [udev]: https://github.com/tpm2-software/tpm2-tss/blob/master/dist/tpm-udev.rules
 [go-tpm]: https://pkg.go.dev/github.com/google/go-tpm/tpm2
