@@ -2,6 +2,7 @@ package tpmmux
 
 import (
 	"context"
+	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,7 +26,7 @@ func await[T any](t *testing.T, ch <-chan T) T {
 }
 
 // Hold the first command inside Send until the test releases it.
-func heldMux(t *testing.T) (*Mux, <-chan struct{}, func()) {
+func heldMux(t *testing.T, send fake) (*Mux, <-chan struct{}, func()) {
 	t.Helper()
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -34,7 +35,7 @@ func heldMux(t *testing.T) (*Mux, <-chan struct{}, func()) {
 			close(started)
 			<-release
 		})
-		return cmd, nil
+		return send(cmd)
 	})
 	resume := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(resume)
@@ -105,7 +106,7 @@ func TestExpiredDeadlineDoesNotReachDevice(t *testing.T) {
 }
 
 func TestCancelWhileWaiting(t *testing.T) {
-	m, started, release := heldMux(t)
+	m, started, release := heldMux(t, echo)
 	first := sendAsync(context.Background(), m, 1)
 	await(t, started)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -117,7 +118,7 @@ func TestCancelWhileWaiting(t *testing.T) {
 }
 
 func TestCancelAfterDispatchReturnsReply(t *testing.T) {
-	m, started, release := heldMux(t)
+	m, started, release := heldMux(t, echo)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := sendAsync(ctx, m, 1)
@@ -130,7 +131,7 @@ func TestCancelAfterDispatchReturnsReply(t *testing.T) {
 }
 
 func TestCloseWaitsForCurrentCommand(t *testing.T) {
-	m, started, release := heldMux(t)
+	m, started, release := heldMux(t, echo)
 	first := sendAsync(context.Background(), m, 1)
 	await(t, started)
 	closed := make(chan error, 1)
@@ -154,4 +155,66 @@ func TestClosedMuxRejectsCommand(t *testing.T) {
 	require.NoError(t, m.Close())
 	_, err := m.Send(packet(1))
 	assert.ErrorIs(t, err, ErrClosed)
+}
+
+func TestClosedMuxReportsClosedBeforeCheckingLength(t *testing.T) {
+	m := noSend(t)
+	require.NoError(t, m.Close())
+	_, err := m.Send(nil)
+	assert.ErrorIs(t, err, ErrClosed)
+}
+
+func TestTransportFailureWakesWaitingClients(t *testing.T) {
+	m, started, release := heldMux(t, func([]byte) ([]byte, error) {
+		return nil, io.ErrUnexpectedEOF
+	})
+	first := sendAsync(context.Background(), m, 1)
+	await(t, started)
+	var waiting [16]<-chan outcome
+	for i := range waiting {
+		waiting[i] = sendAsync(context.Background(), m, byte(i+2))
+	}
+	release()
+	require.ErrorIs(t, await(t, first).err, io.ErrUnexpectedEOF)
+	for _, result := range waiting {
+		require.ErrorIs(t, await(t, result).err, ErrClosed)
+	}
+}
+
+func TestTransportFailurePreservesCompletedReplies(t *testing.T) {
+	m := newMux(t, func(cmd []byte) ([]byte, error) {
+		if cmd[11] == 1 {
+			return cmd, nil
+		}
+		return nil, io.ErrUnexpectedEOF
+	})
+	c := newConn(t, m)
+	writePart(t, c, packet(1))
+	_, err := m.Send(packet(2))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Equal(t, packet(1), readPart(t, c, 12))
+}
+
+func TestConcurrentClose(t *testing.T) {
+	m := noSend(t)
+	const clients = 16
+	done := make(chan error, clients)
+	for range clients {
+		go func() { done <- m.Close() }()
+	}
+	for range clients {
+		require.NoError(t, await(t, done))
+	}
+}
+
+func TestReplacementMuxUsesFreshTransport(t *testing.T) {
+	old := newMux(t, func([]byte) ([]byte, error) { return nil, io.ErrUnexpectedEOF })
+	_, err := old.Send(packet(1))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NoError(t, old.Close())
+
+	next := newMux(t, echo)
+	got, err := next.Send(packet(2))
+	require.NoError(t, err)
+	assert.Equal(t, packet(2), got)
 }

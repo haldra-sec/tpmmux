@@ -160,7 +160,7 @@ func TestConnWriteReturnsTransportError(t *testing.T) {
 }
 
 func TestConnCloseStopsWaitingWrite(t *testing.T) {
-	m, started, release := heldMux(t)
+	m, started, release := heldMux(t, echo)
 	first := sendAsync(context.Background(), m, 1)
 	await(t, started)
 	c := newConn(t, m)
@@ -237,7 +237,7 @@ func TestCloseClearsUnreadReply(t *testing.T) {
 }
 
 func TestCloseDuringSendDiscardsLateReply(t *testing.T) {
-	m, started, release := heldMux(t)
+	m, started, release := heldMux(t, echo)
 	defer release()
 	c := newConn(t, m)
 	sent := make(chan error, 1)
@@ -276,4 +276,13 @@ func TestConnReadRacingClose(t *testing.T) {
 		return
 	}
 	assert.Equal(t, packet(1), buf[:n])
+}
+
+func TestConnRejectsPartialWriteAfterDeviceFailure(t *testing.T) {
+	m := newMux(t, func([]byte) ([]byte, error) { return nil, io.ErrUnexpectedEOF })
+	c := newConn(t, m)
+	_, err := m.Send(packet(1))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	_, err = c.Write(packet(2)[:2])
+	assert.ErrorIs(t, err, ErrClosed)
 }

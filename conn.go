@@ -74,12 +74,9 @@ func (c *Conn) appendCommand(p []byte) ([]byte, error) {
 	if c.ctx.Err() != nil {
 		return nil, io.ErrClosedPipe
 	}
-	select {
-	case <-c.mux.stop:
+	if c.mux.stopped() {
+		c.discardCommand()
 		return nil, ErrClosed
-	case <-c.mux.done:
-		return nil, ErrClosed
-	default:
 	}
 	if len(c.reply) > 0 {
 		return nil, ErrUnread

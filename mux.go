@@ -21,6 +21,7 @@ import (
 // Transport exchanges one complete TPM command for one complete response.
 // A TPM error code belongs in a valid response packet. A Go error means the
 // transport itself failed and must be treated as unusable.
+// Send must finish using command before it returns.
 type Transport interface {
 	Send(command []byte) ([]byte, error)
 }
@@ -97,6 +98,9 @@ func (m *Mux) Send(command []byte) ([]byte, error) {
 // Once the command has been sent, it waits for the reply even if ctx expires.
 // The mux never retries a command.
 func (m *Mux) SendContext(ctx context.Context, command []byte) ([]byte, error) {
+	if m.stopped() {
+		return nil, ErrClosed
+	}
 	if !complete(command) {
 		return nil, ErrPacket
 	}
@@ -105,8 +109,6 @@ func (m *Mux) SendContext(ctx context.Context, command []byte) ([]byte, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-m.stop:
-		return nil, ErrClosed
-	case <-m.done:
 		return nil, ErrClosed
 	case m.requests <- request{ctx, command, out}:
 		r := <-out
@@ -119,38 +121,54 @@ func (m *Mux) SendContext(ctx context.Context, command []byte) ([]byte, error) {
 func (m *Mux) serve(t Transport) {
 	defer close(m.done)
 	for {
+		var r request
 		select {
 		case <-m.stop:
 			return
-		case r := <-m.requests:
-			select {
-			case <-m.stop:
-				r.result <- result{err: ErrClosed}
-				return
-			default:
-			}
-			if err := r.ctx.Err(); err != nil {
-				r.result <- result{err: err}
-				continue
-			}
-			reply, err := t.Send(r.command)
-			if err == nil && !complete(reply) {
-				err = fmt.Errorf("response: %w", ErrPacket)
-			}
-			if err != nil {
-				r.result <- result{err: err}
-				return
-			}
-			// Some transports reuse their response storage on the next send.
-			r.result <- result{reply: bytes.Clone(reply)}
+		case r = <-m.requests:
 		}
+		// Both cases may have been ready at the same time.
+		if m.stopped() {
+			r.result <- result{err: ErrClosed}
+			return
+		}
+		if err := r.ctx.Err(); err != nil {
+			r.result <- result{err: err}
+			continue
+		}
+		reply, err := t.Send(r.command)
+		if err == nil && !complete(reply) {
+			err = fmt.Errorf("response: %w", ErrPacket)
+		}
+		if err != nil {
+			m.stopAccepting()
+			r.result <- result{err: err}
+			return
+		}
+		// Some transports reuse their response storage on the next send.
+		r.result <- result{reply: bytes.Clone(reply)}
 	}
+}
+
+func (m *Mux) stopped() bool {
+	select {
+	case <-m.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// Both Close and a failed exchange stop new work. Only Close waits for
+// the transport goroutine to finish.
+func (m *Mux) stopAccepting() {
+	m.once.Do(func() { close(m.stop) })
 }
 
 // Close rejects new commands and waits for the current exchange to finish.
 // The underlying transport stays open. Set any I/O deadlines on that transport.
 func (m *Mux) Close() error {
-	m.once.Do(func() { close(m.stop) })
+	m.stopAccepting()
 	<-m.done
 	return nil
 }
