@@ -78,12 +78,27 @@ type Mux struct {
 // New borrows t. Route all commands through the mux until [Mux.Close] returns.
 // The caller remains responsible for closing t.
 func New(t Transport) *Mux {
+	return startMux(func(cmd []byte) ([]byte, error) {
+		reply, err := t.Send(cmd)
+		if err != nil {
+			return nil, err
+		}
+		if !complete(reply) {
+			return nil, fmt.Errorf("response: %w", ErrPacket)
+		}
+		// The transport may reuse its reply storage on the next send.
+		return bytes.Clone(reply), nil
+	})
+}
+
+// Each adapter returns one complete reply owned by the caller.
+func startMux(exchange func([]byte) ([]byte, error)) *Mux {
 	m := &Mux{
 		requests: make(chan request),
 		stop:     make(chan struct{}),
 		done:     make(chan struct{}),
 	}
-	go m.serve(t)
+	go m.serve(exchange)
 	return m
 }
 
@@ -118,7 +133,7 @@ func (m *Mux) SendContext(ctx context.Context, command []byte) ([]byte, error) {
 
 // One goroutine owns the transport. After a failed exchange there may still
 // be bytes waiting for us. Stop before another caller can receive them.
-func (m *Mux) serve(t Transport) {
+func (m *Mux) serve(exchange func([]byte) ([]byte, error)) {
 	defer close(m.done)
 	for {
 		var r request
@@ -136,17 +151,13 @@ func (m *Mux) serve(t Transport) {
 			r.result <- result{err: err}
 			continue
 		}
-		reply, err := t.Send(r.command)
-		if err == nil && !complete(reply) {
-			err = fmt.Errorf("response: %w", ErrPacket)
-		}
+		reply, err := exchange(r.command)
 		if err != nil {
 			m.stopAccepting()
 			r.result <- result{err: err}
 			return
 		}
-		// Some transports reuse their response storage on the next send.
-		r.result <- result{reply: bytes.Clone(reply)}
+		r.result <- result{reply: reply}
 	}
 }
 

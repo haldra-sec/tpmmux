@@ -1,6 +1,7 @@
 package tpmmux
 
 import (
+	"bytes"
 	"errors"
 	"io"
 )
@@ -9,7 +10,8 @@ import (
 // accept a complete command in one Write. Replies may arrive in pieces.
 // If the device uses extra framing, pass an adapter to [New] instead.
 func NewFromReadWriter(rw io.ReadWriter) *Mux {
-	return New(&stream{rw: rw})
+	s := &stream{rw: rw}
+	return startMux(s.exchange)
 }
 
 type stream struct {
@@ -20,7 +22,7 @@ type stream struct {
 // Match bufio's limit for a reader that repeatedly returns (0, nil).
 const maxEmptyReads = 100
 
-func (s *stream) Send(cmd []byte) ([]byte, error) {
+func (s *stream) exchange(cmd []byte) ([]byte, error) {
 	n, err := s.rw.Write(cmd)
 	if err != nil {
 		return nil, err
@@ -30,16 +32,20 @@ func (s *stream) Send(cmd []byte) ([]byte, error) {
 	}
 
 	// Some devices need room for the entire reply on the first read.
-	// The mux copies the reply before we reuse this buffer.
 	if s.buf == nil {
 		s.buf = make([]byte, MaxPacketSize)
 	}
 	end := len(s.buf)
 	pos := 0
+	// Discard the bytes we read, including any incomplete reply.
+	defer func() { clear(s.buf[:pos]) }()
 	empty := 0
 	for {
 		readingHeader := pos < headerSize
 		n, err = s.rw.Read(s.buf[pos:end])
+		if n < 0 || n > end-pos {
+			return nil, ErrPacket
+		}
 		if n == 0 && err == nil {
 			empty++
 			if empty >= maxEmptyReads {
@@ -57,7 +63,7 @@ func (s *stream) Send(cmd []byte) ([]byte, error) {
 			end = size
 		}
 		if pos == end && (err == nil || errors.Is(err, io.EOF)) {
-			return s.buf[:end], nil
+			return bytes.Clone(s.buf[:end]), nil
 		}
 		if errors.Is(err, io.EOF) {
 			return nil, io.ErrUnexpectedEOF

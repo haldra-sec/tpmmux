@@ -209,3 +209,42 @@ func TestStreamProgressResetsEmptyReadCount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, packet(2), got)
 }
+
+func TestStreamClearsStagingBufferBetweenReplies(t *testing.T) {
+	var previous []byte
+	r := readFunc(func(dst []byte) (int, error) {
+		previous = bytes.Clone(dst[:12])
+		return copy(dst, packet(2)), nil
+	})
+	m := newStream(t, r, io.Discard)
+	_, err := m.Send(packet(1))
+	require.NoError(t, err)
+	_, err = m.Send(packet(3))
+	require.NoError(t, err)
+	assert.Equal(t, make([]byte, 12), previous)
+}
+
+func TestStreamLeavesReturnedBytesIntact(t *testing.T) {
+	m := newStream(t, bytes.NewReader(packet(2)), io.Discard)
+	reply, err := m.Send(packet(1))
+	require.NoError(t, err)
+	require.NoError(t, m.Close())
+	assert.Equal(t, packet(2), reply)
+}
+
+func TestStreamClearsIncompleteReply(t *testing.T) {
+	r := bytes.NewReader(packet(2)[:8])
+	s := &stream{rw: stubStream{r, io.Discard}}
+	_, err := s.exchange(packet(1))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Equal(t, make([]byte, 8), s.buf[:8])
+}
+
+func TestStreamRejectsInvalidReadCount(t *testing.T) {
+	r := readFunc(func(dst []byte) (int, error) { return len(dst) + 1, nil })
+	m := newStream(t, r, io.Discard)
+	_, err := m.Send(packet(1))
+	require.ErrorIs(t, err, ErrPacket)
+	_, err = m.Send(packet(2))
+	assert.ErrorIs(t, err, ErrClosed)
+}
