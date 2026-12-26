@@ -13,8 +13,8 @@ root of the repo. For changes to the transport, run the
 [integration tests] too.
 
 We use [Copywrite] for copyright headers. Run `copywrite headers` from
-the root of the repo for new Go files. For workflows, run
-`copywrite headers --dirPath .github/workflows`.
+the root of the repo for new Go files. For GitHub configuration, run
+`copywrite headers --dirPath .github`.
 
 [issues]: https://github.com/haldra-sec/tpmmux/issues
 [security issues]: SECURITY.md
