@@ -47,7 +47,22 @@ checks both modules, the GitHub Actions and the Docker base image weekly.
 Once the checks on `main` pass, tag that commit as `vMAJOR.MINOR.PATCH`.
 Pushing the tag starts the [release workflow]. GoReleaser builds a source
 archive, signs the checksums with Cosign and opens a draft on GitHub.
-Verify the draft assets and add the release notes before publishing.
+The workflow attaches the build provenance to the draft.
+
+From the checkout you tagged, download the draft assets and verify that
+the release workflow built the archive from that commit.
+
+```sh
+tag=$(git describe --tags --exact-match)
+dir=$(mktemp -d)
+gh release download "$tag" --dir "$dir"
+gh attestation verify "$dir/tpmmux-${tag#v}.tar.gz" --repo haldra-sec/tpmmux \
+  --bundle "$dir/provenance.intoto.jsonl" --source-ref "refs/tags/$tag" \
+  --source-digest "$(git rev-parse HEAD)" \
+  --signer-workflow haldra-sec/tpmmux/.github/workflows/release.yaml
+```
+
+Add release notes before publishing.
 
 [issues]: https://github.com/haldra-sec/tpmmux/issues
 [security issues]: SECURITY.md
