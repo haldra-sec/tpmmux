@@ -5,6 +5,9 @@ import (
 	"io"
 	"testing"
 	"testing/iotest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type stubStream struct {
@@ -12,65 +15,153 @@ type stubStream struct {
 	io.Writer
 }
 
-type noProgress struct{}
+type readFunc func([]byte) (int, error)
 
-func (noProgress) Read([]byte) (int, error) { return 0, nil }
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }
 
 type writeFunc func([]byte) (int, error)
 
 func (f writeFunc) Write(p []byte) (int, error) { return f(p) }
 
-func TestRawStream(t *testing.T) {
-	short := writeFunc(func(p []byte) (int, error) { return len(p) - 1, nil })
-	failed := writeFunc(func([]byte) (int, error) { return 0, io.ErrClosedPipe })
-	for _, tc := range []struct {
-		name   string
-		reader io.Reader
-		writer io.Writer
-		want   error
-	}{
-		{"whole", bytes.NewReader(packet(9)), io.Discard, nil},
-		{"fragmented", iotest.OneByteReader(bytes.NewReader(packet(9))), io.Discard, nil},
-		{"last read with data and EOF", iotest.DataErrReader(bytes.NewReader(packet(9))), io.Discard, nil},
-		{"short write", nil, short, io.ErrShortWrite},
-		{"write error", nil, failed, io.ErrClosedPipe},
-		{"no progress", noProgress{}, io.Discard, io.ErrNoProgress},
-		{"truncated", bytes.NewReader(packet(9)[:11]), io.Discard, io.ErrUnexpectedEOF},
-		{"extra bytes", bytes.NewReader(append(packet(9), 1)), io.Discard, ErrPacket},
-		{"read error", iotest.ErrReader(io.ErrClosedPipe), io.Discard, io.ErrClosedPipe},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := NewFromReadWriter(stubStream{tc.reader, tc.writer})
-			defer closeForTest(t, m)
-			got, err := m.Send(packet(8))
-			expectErr(t, err, tc.want)
-			if err == nil && !bytes.Equal(got, packet(9)) {
-				t.Fatalf("unexpected reply %x", got)
-			}
-		})
-	}
+func newStream(t *testing.T, r io.Reader, w io.Writer) *Mux {
+	t.Helper()
+	m := NewFromReadWriter(stubStream{r, w})
+	t.Cleanup(func() { assert.NoError(t, m.Close()) })
+	return m
 }
 
-func TestRawStreamPacketBoundaries(t *testing.T) {
-	// The first read ends at the header. The next contains the rest of the
-	// reply and, if the reader asks for too much, part of the next one.
-	first, second := packet(3), packet(4)
-	r := io.MultiReader(bytes.NewReader(first[:10]), bytes.NewReader(append(first[10:], second...)))
-	calls := 0
+func TestStreamWritesOneWholeCommand(t *testing.T) {
+	var writes [][]byte
 	w := writeFunc(func(p []byte) (int, error) {
-		calls++
-		if !bytes.Equal(p, packet(byte(calls))) {
-			t.Errorf("write %d: unexpected command %x", calls, p)
-		}
+		writes = append(writes, bytes.Clone(p))
 		return len(p), nil
 	})
-	m := NewFromReadWriter(stubStream{r, w})
-	defer closeForTest(t, m)
-	a, err := m.Send(packet(1))
-	expectErr(t, err, nil)
-	b, err := m.Send(packet(2))
-	expectErr(t, err, nil)
-	if calls != 2 || !bytes.Equal(a, first) || !bytes.Equal(b, second) {
-		t.Fatalf("%d writes, replies %x and %x", calls, a, b)
-	}
+	m := newStream(t, bytes.NewReader(packet(2)), w)
+	_, err := m.Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, [][]byte{packet(1)}, writes)
+}
+
+func TestStreamReturnsCompleteReply(t *testing.T) {
+	m := newStream(t, bytes.NewReader(packet(2)), io.Discard)
+	got, err := m.Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, packet(2), got)
+}
+
+func TestStreamAssemblesSingleByteReads(t *testing.T) {
+	r := iotest.OneByteReader(bytes.NewReader(packet(2)))
+	got, err := newStream(t, r, io.Discard).Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, packet(2), got)
+}
+
+func TestStreamAcceptsEOFWithFinalByte(t *testing.T) {
+	r := iotest.DataErrReader(bytes.NewReader(packet(2)))
+	got, err := newStream(t, r, io.Discard).Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, packet(2), got)
+}
+
+func TestStreamNeverRetriesShortWrite(t *testing.T) {
+	writes := 0
+	w := writeFunc(func(p []byte) (int, error) {
+		writes++
+		return len(p) - 1, nil
+	})
+	_, err := newStream(t, nil, w).Send(packet(1))
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	assert.Equal(t, 1, writes)
+}
+
+func TestStreamStopsOnWriteError(t *testing.T) {
+	w := writeFunc(func([]byte) (int, error) { return 0, io.ErrClosedPipe })
+	m := newStream(t, nil, w)
+	_, err := m.Send(packet(1))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	_, err = m.Send(packet(2))
+	assert.ErrorIs(t, err, ErrClosed)
+}
+
+func TestStreamStopsOnErrorAfterFullWrite(t *testing.T) {
+	w := writeFunc(func(p []byte) (int, error) { return len(p), io.ErrClosedPipe })
+	_, err := newStream(t, nil, w).Send(packet(1))
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+func TestStreamStopsWhenReaderMakesNoProgress(t *testing.T) {
+	r := readFunc(func([]byte) (int, error) { return 0, nil })
+	_, err := newStream(t, r, io.Discard).Send(packet(1))
+	assert.ErrorIs(t, err, io.ErrNoProgress)
+}
+
+func TestStreamRejectsEOFInsideHeader(t *testing.T) {
+	r := bytes.NewReader(packet(2)[:9])
+	_, err := newStream(t, r, io.Discard).Send(packet(1))
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func TestStreamRejectsEOFInsidePayload(t *testing.T) {
+	r := bytes.NewReader(packet(2)[:11])
+	_, err := newStream(t, r, io.Discard).Send(packet(1))
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func TestStreamRejectsExtraBytes(t *testing.T) {
+	r := bytes.NewReader(append(packet(2), 1))
+	_, err := newStream(t, r, io.Discard).Send(packet(1))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestStreamRejectsOversizedReplyHeader(t *testing.T) {
+	r := bytes.NewReader(withSize(packet(2), MaxPacketSize+1))
+	_, err := newStream(t, r, io.Discard).Send(packet(1))
+	assert.ErrorIs(t, err, ErrPacket)
+}
+
+func TestStreamReturnsReadError(t *testing.T) {
+	r := iotest.ErrReader(io.ErrClosedPipe)
+	_, err := newStream(t, r, io.Discard).Send(packet(1))
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
+}
+
+func TestStreamFailureDoesNotReplayCommand(t *testing.T) {
+	var writes bytes.Buffer
+	r := io.MultiReader(bytes.NewReader(packet(2)[:10]), iotest.ErrReader(io.ErrClosedPipe))
+	m := newStream(t, r, &writes)
+	_, err := m.Send(packet(1))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	_, err = m.Send(packet(3))
+	require.ErrorIs(t, err, ErrClosed)
+	assert.Equal(t, packet(1), writes.Bytes())
+}
+
+func TestStreamStopsAtEndOfReply(t *testing.T) {
+	first, second := packet(3), packet(4)
+	r := io.MultiReader(bytes.NewReader(first[:10]), bytes.NewReader(append(first[10:], second...)))
+	m := newStream(t, r, io.Discard)
+	_, err := m.Send(packet(1))
+	require.NoError(t, err)
+	got, err := m.Send(packet(2))
+	require.NoError(t, err)
+	assert.Equal(t, second, got)
+}
+
+func TestStreamDoesNotReusePreviousPayload(t *testing.T) {
+	r := io.MultiReader(bytes.NewReader(packet(1)), bytes.NewReader(packet(2)[:11]))
+	m := newStream(t, r, io.Discard)
+	_, err := m.Send(packet(3))
+	require.NoError(t, err)
+	got, err := m.Send(packet(4))
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Nil(t, got)
+}
+
+func TestStreamAcceptsMaximumReply(t *testing.T) {
+	reply := withSize(make([]byte, MaxPacketSize), MaxPacketSize)
+	reply[len(reply)-1] = 123
+	m := newStream(t, bytes.NewReader(reply), io.Discard)
+	got, err := m.Send(packet(1))
+	require.NoError(t, err)
+	assert.Equal(t, reply, got)
 }

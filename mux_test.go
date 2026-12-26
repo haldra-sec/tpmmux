@@ -38,16 +38,6 @@ func noSend(t *testing.T) *Mux {
 	})
 }
 
-func expectErr(t *testing.T, err, want error) {
-	t.Helper()
-	require.ErrorIs(t, err, want)
-}
-
-func closeForTest(t *testing.T, c io.Closer) {
-	t.Helper()
-	assert.NoError(t, c.Close())
-}
-
 func TestSendRejectsMissingHeader(t *testing.T) {
 	_, err := noSend(t).Send(nil)
 	assert.ErrorIs(t, err, ErrPacket)
